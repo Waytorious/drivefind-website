@@ -141,14 +141,18 @@ def health_check():
 
 @app.get("/api/cars")
 def get_cars(
+    min_price: Optional[float] = Query(None),
     max_price: Optional[float] = Query(None),
     min_year: Optional[int] = Query(None),
+    max_year: Optional[int] = Query(None),
+    min_mileage: Optional[int] = Query(None),
     max_mileage: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
     sort: Optional[str] = Query("default"),
 ):
     is_default = (
-        max_price is None and min_year is None and max_mileage is None
+        min_price is None and max_price is None and min_year is None and max_year is None
+        and min_mileage is None and max_mileage is None
         and not search and sort in (None, "default")
     )
     if is_default and _CARS_CACHE:
@@ -157,12 +161,21 @@ def get_cars(
     sql = "SELECT * FROM cars WHERE 1=1"
     params = []
 
+    if min_price is not None and min_price > 0:
+        sql += " AND price >= ?"
+        params.append(min_price)
     if max_price is not None and max_price > 0:
         sql += " AND price <= ?"
         params.append(max_price)
     if min_year is not None and min_year > 0:
         sql += " AND year >= ?"
         params.append(min_year)
+    if max_year is not None and max_year > 0:
+        sql += " AND year <= ?"
+        params.append(max_year)
+    if min_mileage is not None and min_mileage > 0:
+        sql += " AND mileage >= ?"
+        params.append(min_mileage)
     if max_mileage is not None and max_mileage >= 0:
         sql += " AND mileage <= ?"
         params.append(max_mileage)

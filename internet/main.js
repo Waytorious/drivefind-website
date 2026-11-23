@@ -14,8 +14,58 @@ const CARS_DATA = {
   "12": { name: "2022 Kia Sportage", price: "$27,300", img: "images/sportage/1.jpeg", mileage: "19,000 км", engine: "2.5L Smartstream", power: "187 л.с.", torque: "241 Нм", trans: "Автомат", drive: "Полный (AWD)", accel: "8.8 сек", speed: "201 км/ч", fuel: "8.1 л / 100 км", weight: "1610 кг", tank: "54 л", body: "Кроссовер", seats: "5", desc: "Стильный городской кроссовер в максимальной комплектации с панорамной крышей и цифровым кокпитом." }
 };
 
-const getPhotos = car => [1, 2, 3].map(n => car.img.replace('/1.', `/${n}.`));
+const getPhotos = car => car.photos || [1, 2, 3].map(n => car.img.replace('/1.', `/${n}.`));
 const authHeaders = () => ({ 'Authorization': `Bearer ${localStorage.getItem('drivefind_token')}` });
+const fmtNum = n => Number(n).toLocaleString('en-US');
+
+const apiCarToView = c => ({
+  id: String(c.id),
+  name: `${c.year} ${c.brand} ${c.model}`,
+  price: `$${fmtNum(c.price)}`,
+  img: c.image_url,
+  photos: c.gallery?.length ? c.gallery : [1, 2, 3].map(n => c.image_url.replace('/1.', `/${n}.`)),
+  mileage: `${fmtNum(c.mileage)} км`,
+  engine: c.engine,
+  power: c.power,
+  torque: c.torque,
+  trans: c.transmission,
+  drive: c.drivetrain,
+  accel: c.acceleration,
+  speed: CARS_DATA[String(c.id)]?.speed || '220 км/ч',
+  fuel: c.fuel_consumption,
+  weight: c.weight,
+  tank: c.fuel_tank,
+  body: c.body_type,
+  seats: String(c.seats),
+  desc: c.description
+});
+
+const renderCarCard = c => `
+  <div class="card">
+    <img src="${c.image_url}" alt="${c.brand} ${c.model}">
+    <h3>${c.year} ${c.brand} ${c.model}</h3>
+    <p>${fmtNum(c.mileage)} км • ${c.transmission}</p>
+    <div class="card-footer">
+      <span class="price">$${fmtNum(c.price)}</span>
+      <a href="item.html?id=${c.id}" class="btn">Подробнее</a>
+    </div>
+  </div>`;
+
+// 0. Главная страница: подгрузка 6 популярных авто с сервера (index.html)
+function initHomeCars() {
+  if (document.querySelector('.filter-box') || document.getElementById('favorites-grid')) return;
+  const grid = document.querySelector('.car-grid');
+  if (!grid) return;
+
+  fetch('/api/cars')
+    .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+    .then(cars => {
+      if (!cars.length) return;
+      grid.innerHTML = cars.slice(0, 6).map(renderCarCard).join('');
+      initFavoritesButtons();
+    })
+    .catch(() => {});
+}
 
 // 1. Внешний API (Open-Meteo на contacts.html)
 function initWeather() {
@@ -89,10 +139,11 @@ function initContactForm() {
   });
 }
 
-// 3. Фильтр в каталоге (catalogue.html)
+// 3. Каталог и серверная фильтрация (catalogue.html)
 function initCatalogueFilter() {
   const filterBox = document.querySelector('.filter-box');
-  if (!filterBox) return;
+  const grid = document.querySelector('.car-grid');
+  if (!filterBox || !grid) return;
 
   const inputs = filterBox.querySelectorAll('input');
   if (inputs.length < 6) return;
@@ -112,28 +163,48 @@ function initCatalogueFilter() {
   filterError.style.cssText = 'color:red; font-size:13px; display:none; width:100%; text-align:center; margin-top:5px;';
   filterBox.parentNode.insertBefore(filterError, filterBox.nextSibling);
 
+  const loadCars = (params = new URLSearchParams()) => {
+    filterError.style.display = 'none';
+    const qs = params.toString();
+    return fetch('/api/cars' + (qs ? `?${qs}` : ''))
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(cars => {
+        grid.innerHTML = cars.map(renderCarCard).join('');
+        initFavoritesButtons();
+        if (!cars.length) {
+          filterError.innerText = 'По выбранным фильтрам ничего не найдено.';
+          filterError.style.display = 'block';
+        }
+      });
+  };
+
+  loadCars().catch(() => {});
+
   filterBox.querySelector('button').addEventListener('click', e => {
     e.preventDefault();
-    filterError.style.display = 'none';
+    const params = new URLSearchParams();
+    const keys = ['min_price', 'max_price', 'min_year', 'max_year', 'min_mileage', 'max_mileage'];
+    keys.forEach((k, i) => { if (inputs[i].value !== '') params.set(k, inputs[i].value); });
 
-    const minPrice = +inputs[0].value || 0, maxPrice = +inputs[1].value || Infinity;
-    const minYear = parseInt(inputs[2].value, 10) || 0, maxYear = parseInt(inputs[3].value, 10) || Infinity;
-    const minMile = +inputs[4].value || 0, maxMile = +inputs[5].value || Infinity;
-
-    let visible = 0;
-    document.querySelectorAll('.car-grid .card').forEach(card => {
-      const price = +(card.querySelector('.price')?.innerText.replace(/[^\d]/g, '') || 0);
-      const year = parseInt(card.querySelector('h3')?.innerText.slice(0, 4), 10) || 2020;
-      const mile = +(card.querySelector('p')?.innerText.replace(/[^\d]/g, '') || 0);
-      const show = price >= minPrice && price <= maxPrice && year >= minYear && year <= maxYear && mile >= minMile && mile <= maxMile;
-      card.style.display = show ? 'flex' : 'none';
-      if (show) visible++;
+    loadCars(params).catch(() => {
+      // Офлайн-фоллбэк по DOM, если сервер недоступен
+      const minPrice = +inputs[0].value || 0, maxPrice = +inputs[1].value || Infinity;
+      const minYear = parseInt(inputs[2].value, 10) || 0, maxYear = parseInt(inputs[3].value, 10) || Infinity;
+      const minMile = +inputs[4].value || 0, maxMile = +inputs[5].value || Infinity;
+      let visible = 0;
+      grid.querySelectorAll('.card').forEach(card => {
+        const price = +(card.querySelector('.price')?.innerText.replace(/[^\d]/g, '') || 0);
+        const year = parseInt(card.querySelector('h3')?.innerText.slice(0, 4), 10) || 2020;
+        const mile = +(card.querySelector('p')?.innerText.replace(/[^\d]/g, '') || 0);
+        const show = price >= minPrice && price <= maxPrice && year >= minYear && year <= maxYear && mile >= minMile && mile <= maxMile;
+        card.style.display = show ? 'flex' : 'none';
+        if (show) visible++;
+      });
+      if (visible === 0) {
+        filterError.innerText = 'По выбранным фильтрам ничего не найдено.';
+        filterError.style.display = 'block';
+      }
     });
-
-    if (visible === 0) {
-      filterError.innerText = 'По выбранным фильтрам ничего не найдено.';
-      filterError.style.display = 'block';
-    }
   });
 }
 
@@ -144,26 +215,39 @@ function initItemPage() {
   if (!h1) return;
 
   const id = new URLSearchParams(window.location.search).get('id') || '7';
-  const car = CARS_DATA[id];
-  if (!car) return;
+  const renderItem = car => {
+    if (!car) return;
+    h1.innerText = car.name;
+    document.title = `DriveFind — ${car.name}`;
+    const priceEl = document.querySelector('.price-large');
+    if (priceEl) priceEl.innerText = car.price;
+    const subEl = document.querySelector('.item-subtitle');
+    if (subEl) subEl.innerText = `${car.mileage} • ${car.trans} • ${car.drive}`;
+    const descEl = document.querySelector('.description');
+    if (descEl) descEl.innerText = car.desc;
 
-  h1.innerText = car.name;
-  document.title = `DriveFind — ${car.name}`;
-  const priceEl = document.querySelector('.price-large');
-  if (priceEl) priceEl.innerText = car.price;
-  const subEl = document.querySelector('.item-subtitle');
-  if (subEl) subEl.innerText = `${car.mileage} • ${car.trans} • ${car.drive}`;
-  const descEl = document.querySelector('.description');
-  if (descEl) descEl.innerText = car.desc;
+    const mainImg = document.querySelector('.gallery-card img');
+    if (mainImg) { mainImg.src = car.img; mainImg.alt = car.name; }
 
-  const mainImg = document.querySelector('.gallery-card img');
-  if (mainImg) { mainImg.src = car.img; mainImg.alt = car.name; }
+    const fields = ['engine', 'power', 'torque', 'trans', 'drive', 'accel', 'speed', 'fuel', 'weight', 'tank', 'body', 'seats'];
+    const vals = document.querySelectorAll('.specs-grid .spec-value');
+    if (vals.length >= fields.length) fields.forEach((k, i) => { vals[i].innerText = car[k]; });
 
-  const fields = ['engine', 'power', 'torque', 'trans', 'drive', 'accel', 'speed', 'fuel', 'weight', 'tank', 'body', 'seats'];
-  const vals = document.querySelectorAll('.specs-grid .spec-value');
-  if (vals.length >= fields.length) fields.forEach((k, i) => { vals[i].innerText = car[k]; });
+    initItemGallery(getPhotos(car));
+  };
 
-  initItemGallery(getPhotos(car));
+  fetch(`/api/cars/${encodeURIComponent(id)}`)
+    .then(r => {
+      if (r.status === 404) {
+        const box = document.querySelector('.item-container');
+        if (box) box.innerHTML = emptyBox('🚗', 'Автомобиль не найден', 'Похоже, такой машины нет в базе данных.', '<a href="catalogue.html" class="btn" style="padding:10px 24px; border-radius:12px; display:inline-block;">Вернуться в каталог</a>');
+        return null;
+      }
+      if (!r.ok) throw new Error();
+      return r.json();
+    })
+    .then(data => { if (data) renderItem(apiCarToView(data)); })
+    .catch(() => renderItem(CARS_DATA[id]));
 }
 
 function initItemGallery(photos) {
@@ -208,21 +292,37 @@ function initComparePage() {
   if (!select1 || !select2) return;
 
   const keys = ['engine', 'power', 'torque', 'trans', 'drive', 'accel', 'fuel', 'weight', 'tank'];
-  [select1, select2].forEach(sel => {
-    sel.addEventListener('change', () => {
-      const car = CARS_DATA[sel.value];
-      const col = sel.closest('.compare-column-card');
-      if (!car || !col) return;
-      const img = col.querySelector('.compare-preview img');
-      const title = col.querySelector('.compare-preview h3');
-      const price = col.querySelector('.compare-preview .price-large');
-      if (img) img.src = car.img;
-      if (title) title.innerText = car.name;
-      if (price) price.innerText = car.price;
-      const rows = col.querySelectorAll('.spec-row-val');
-      if (rows.length >= keys.length) keys.forEach((k, i) => { rows[i].innerText = car[k]; });
-    });
-  });
+  const carsMap = { ...CARS_DATA };
+
+  const renderCol = sel => {
+    const car = carsMap[sel.value];
+    const col = sel.closest('.compare-column-card');
+    if (!car || !col) return;
+    const img = col.querySelector('.compare-preview img');
+    const title = col.querySelector('.compare-preview h3');
+    const price = col.querySelector('.compare-preview .price-large');
+    if (img) img.src = car.img;
+    if (title) title.innerText = car.name;
+    if (price) price.innerText = car.price;
+    const rows = col.querySelectorAll('.spec-row-val');
+    if (rows.length >= keys.length) keys.forEach((k, i) => { rows[i].innerText = car[k]; });
+  };
+
+  [select1, select2].forEach(sel => sel.addEventListener('change', () => renderCol(sel)));
+
+  fetch('/api/cars')
+    .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+    .then(cars => {
+      if (!cars.length) return;
+      cars.forEach(c => { carsMap[String(c.id)] = apiCarToView(c); });
+      [select1, select2].forEach(sel => {
+        const cur = sel.value;
+        sel.innerHTML = cars.map(c => `<option value="${c.id}">${c.year} ${c.brand} ${c.model}</option>`).join('');
+        sel.value = carsMap[cur] ? cur : String(cars[0].id);
+        renderCol(sel);
+      });
+    })
+    .catch(() => {});
 }
 
 // 6. Авторизация и модальные окна (ПР 3)
@@ -543,6 +643,7 @@ function updateCardsFavoriteState() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  initHomeCars();
   initContactForm();
   initCatalogueFilter();
   initItemPage();
